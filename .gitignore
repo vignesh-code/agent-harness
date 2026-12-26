@@ -1,3 +1,33 @@
 .venv/
 __pycache__/
 .pytest_cache/
+
+# Python bytecode
+*.py[cod]
+
+# Virtual environments
+venv/
+
+# Packaging
+build/
+dist/
+*.egg-info/
+
+# Test, type check and lint caches
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local files
+*.log
+.DS_Store
+
+# Editor settings
+.idea/
