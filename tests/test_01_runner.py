@@ -6,7 +6,7 @@ import pytest
 
 from harness.runner import run
 from harness.state import new_run, next_action
-from harness.types import EndRunAction, ModelResponse, ToolCall, ToolExecutionAction
+from harness.types import EndRunAction, ModelResponse, ToolCall, ToolExecutionAction, OnUnknown
 
 A = ToolCall.create("a", "search", {})
 B = ToolCall.create("b", "search", {})
@@ -36,6 +36,7 @@ def test_a_failing_tool_is_reported_to_the_model_and_the_next_one_still_runs(bad
         call_model=call_model,
         run_tool=lambda call: bad_tool(call) if call.id == "a" else "ok",
         save=lambda state: None,
+        policy_of=lambda tool_name: OnUnknown.REPEAT,
     )
     assert result == EndRunAction("completed", "done")
     outputs = [message["content"] for message in sent[1] if message["role"] == "tool"]
@@ -52,9 +53,21 @@ def test_a_model_failure_reaches_the_caller_and_the_saved_state_can_resume():
         return call_model(messages)
 
     with pytest.raises(ConnectionError):
-        run(new_run("hi"), call_model=fails_the_second_time, run_tool=lambda call: "ok", save=saved.append)
+        run(
+            new_run("hi"),
+            call_model=fails_the_second_time,
+            run_tool=lambda call: "ok",
+            save=saved.append,
+            policy_of=lambda tool_name: OnUnknown.REPEAT,
+        )
     resumed, _ = scripted(ModelResponse("done"))
-    result = run(saved[-1], call_model=resumed, run_tool=broken, save=saved.append)
+    result = run(
+        saved[-1],
+        call_model=resumed,
+        run_tool=broken,
+        save=saved.append,
+        policy_of=lambda tool_name: OnUnknown.REPEAT
+    )
     assert result == EndRunAction("completed", "done")
 
 
@@ -66,5 +79,11 @@ def test_ctrl_c_in_a_tool_stops_the_run_and_records_no_output():
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        run(new_run("hi"), call_model=call_model, run_tool=interrupted, save=saved.append)
+        run(
+            new_run("hi"),
+            call_model=call_model,
+            run_tool=interrupted,
+            save=saved.append,
+            policy_of=lambda tool_name: OnUnknown.REPEAT
+        )
     assert next_action(saved[-1]) == ToolExecutionAction((A,))

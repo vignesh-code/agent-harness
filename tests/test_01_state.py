@@ -8,7 +8,17 @@ import pytest
 
 from harness.runner import run
 from harness.state import apply, from_json, new_run, next_action, to_json
-from harness.types import ModelRequestAction, EndRunAction, InvalidTransitionError, ModelResponse, ToolExecutionAction, ToolCall, ToolCallOutput, ToolCallStarted
+from harness.types import (
+    EndRunAction,
+    InvalidTransitionError,
+    ModelRequestAction,
+    ModelResponse,
+    OnUnknown,
+    ToolCall,
+    ToolCallOutput,
+    ToolCallStarted,
+    ToolExecutionAction,
+)
 
 A = ToolCall.create("a", "search", {"q": "カメラ"})
 B = ToolCall.create("b", "search", {"q": "レンズ"})
@@ -186,7 +196,8 @@ class World:
             raise Crash
 
     def go(self, state):
-        return run(state, call_model=self.call_model, run_tool=self.run_tool, save=self.save)
+        return run(state, call_model=self.call_model, run_tool=self.run_tool, save=self.save,
+                   policy_of=lambda tool_name: OnUnknown.REPEAT)
 
 
 EXPECTED = EndRunAction("completed", "result-a result-b result-c")

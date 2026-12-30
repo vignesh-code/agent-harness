@@ -9,7 +9,7 @@ import pytest
 
 from harness.runner import run
 from harness.state import apply, from_json, new_run, next_action, to_json
-from harness.types import EndRunAction, ModelResponse, ToolCall
+from harness.types import EndRunAction, ModelResponse, ToolCall, OnUnknown
 
 
 def saved_arguments(text):
@@ -30,6 +30,7 @@ def test_a_tool_that_edits_its_arguments_does_not_change_the_saved_run():
         call_model=lambda messages: next(replies),
         run_tool=pay,
         save=lambda state: disk.append(to_json(state)),
+        policy_of=lambda tool_name: OnUnknown.NEVER_REPEAT,
     )
     assert result == EndRunAction("completed", "done")
     assert saved_arguments(disk[-1]) == {"invoice": {"when": "2026-12-28"}}

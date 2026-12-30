@@ -132,6 +132,37 @@ def test_an_email_is_sent_normally_when_nothing_crashes():
     assert world.told == TOOL_OUTPUT
 
 
+def test_two_emails_in_one_reply_are_both_sent():
+    # Email "a" has started. That must not make email "b" look started too.
+    sent = []
+
+    def call_model(messages):
+        outputs = [message["content"] for message in messages if message["role"] == "tool"]
+        if not outputs:
+            return ModelResponse(
+                "",
+                (
+                    ToolCall.create("a", "send_email", {}),
+                    ToolCall.create("b", "send_email", {}),
+                ),
+            )
+        return ModelResponse("done")
+
+    def run_tool(call: ToolCall):
+        sent.append(call.id)
+        return TOOL_OUTPUT
+
+    run(
+        new_run("hi"),
+        call_model=call_model,
+        run_tool=run_tool,
+        save=lambda state: None,  # nothing crashes, so nobody reads the disk
+        policy_of=lambda tool_name: OnUnknown.NEVER_REPEAT,
+    )
+
+    assert sorted(sent) == ["a", "b"]
+
+
 def test_an_email_whose_start_was_not_saved_is_sent():
     world = World("send_email", OnUnknown.NEVER_REPEAT, crash_at=CrashPoint.BEFORE_START_IS_SAVED)
 
