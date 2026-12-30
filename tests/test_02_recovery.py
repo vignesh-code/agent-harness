@@ -8,7 +8,7 @@ import pytest
 
 from harness.recovery import recover
 from harness.runner import run
-from harness.state import apply, from_json, new_run, started_already, to_json
+from harness.state import apply, from_json, idempotency_key, new_run, started_already, to_json
 from harness.types import ModelResponse, OnUnknown, ToolCall, ToolCallOutput, ToolCallStarted
 
 CALL = ToolCall.create("a", "send_email", {"to": "x"})
@@ -70,11 +70,13 @@ class World:
     """A model that asks for one tool call, the tool, and a disk that survives a crash.
 
     tool_runs    how many times the tool took effect, over all processes
+    keys         the key that the tool got each time it ran, oldest first
     told         the tool output that the model received, or None
     """
 
     def __init__(self, tool, policy, *, crash_at=None):
         self.tool_runs = 0
+        self.keys = []
         self.told = None
         self._tool = tool
         self._policy = policy
@@ -102,8 +104,9 @@ class World:
         self.told = outputs[0]
         return ModelResponse("done")
 
-    def _run_tool(self, call):
+    def _run_tool(self, call, key):
         self.tool_runs += 1
+        self.keys.append(key)
         self._crash_if_at(CrashPoint.WHILE_RUNNING)
         return TOOL_OUTPUT
 
@@ -148,7 +151,7 @@ def test_two_emails_in_one_reply_are_both_sent():
             )
         return ModelResponse("done")
 
-    def run_tool(call: ToolCall):
+    def run_tool(call, key):
         sent.append(call.id)
         return TOOL_OUTPUT
 
@@ -208,3 +211,82 @@ def test_a_search_that_crashed_is_run_again():
     world.start_process()
     assert world.tool_runs == 2
     assert world.told == TOOL_OUTPUT
+
+
+def test_a_payment_that_crashed_is_repeated_with_the_same_key():
+    world = World("pay", OnUnknown.REPEAT, crash_at=CrashPoint.WHILE_RUNNING)
+
+    world.start_process_and_crash()
+    world.start_process()
+
+    first, second = world.keys  # fails unless the tool ran exactly twice
+    assert first == second
+
+
+# --- The key: `idempotency_key` ---
+
+
+def test_the_key_is_the_same_after_a_restart():
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("", (CALL,)))
+
+    loaded = from_json(to_json(state))
+
+    assert idempotency_key(loaded, CALL) == idempotency_key(state, CALL)
+
+
+def test_the_key_is_the_same_after_the_tool_started():
+    requested = apply(new_run("hi", run_id="run-1"), ModelResponse("", (CALL,)))
+
+    started = apply(requested, ToolCallStarted(CALL.id))
+
+    assert idempotency_key(started, CALL) == idempotency_key(requested, CALL)
+
+
+def test_the_key_is_different_for_two_calls_in_one_reply():
+    # Only the ids differ, so only the id can make the keys different.
+    first = ToolCall.create("a", "roll_dice", {})
+    second = ToolCall.create("b", "roll_dice", {})
+
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("", (first, second)))
+
+    assert idempotency_key(state, first) != idempotency_key(state, second)
+
+
+def test_the_key_is_different_for_the_same_call_id_in_a_later_turn():
+    first_turn = apply(new_run("hi", run_id="run-1"), ModelResponse("", (CALL,)))
+
+    answered = apply(first_turn, ToolCallOutput(CALL.id, TOOL_OUTPUT))
+    second_turn = apply(answered, ModelResponse("", (CALL,)))
+
+    assert idempotency_key(second_turn, CALL) != idempotency_key(first_turn, CALL)
+
+
+def test_the_key_is_different_for_the_same_call_id_in_another_run():
+    first_run = apply(new_run("hi", run_id="run-1"), ModelResponse("", (CALL,)))
+    second_run = apply(new_run("hi", run_id="run-2"), ModelResponse("", (CALL,)))
+
+    assert idempotency_key(second_run, CALL) != idempotency_key(first_run, CALL)
+
+
+@pytest.mark.parametrize(
+    ("run_id", "call_id", "other_run_id", "other_call_id"),
+    [
+        ("r1", "a", "r", "1a"),  # both "r11a" with nothing between the parts
+        ("r:1", "a", "r", "1:a"),  # both "r:1:1:a" with ":" between the parts
+    ],
+)
+def test_ids_that_look_alike_when_joined_get_different_keys(run_id, call_id, other_run_id, other_call_id):
+
+    def key_for(run_id, call_id):
+        call = ToolCall.create(call_id, "send_email", {})
+        state = apply(new_run("hi", run_id=run_id), ModelResponse("", (call,)))
+        return idempotency_key(state, call)
+
+    assert key_for(run_id, call_id) != key_for(other_run_id, other_call_id)
+
+
+def test_the_key_format_does_not_change():
+    # A paused run must get the same key after an update of our code, or it could pay twice.
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("", (CALL,)))
+
+    assert idempotency_key(state, CALL) == '["run-1", 1, "a"]'

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from typing import Any, assert_never
 
 from .recovery import recover
-from .state import RunState, apply, next_action, started_already
+from .state import RunState, apply, next_action, started_already, idempotency_key
 from .types import (
     EndRunAction,
     ModelRequestAction,
@@ -29,7 +29,7 @@ def run(
     state: RunState,
     *,
     call_model: Callable[[list[dict[str, Any]]], ModelResponse],
-    run_tool: Callable[[ToolCall], str],
+    run_tool: Callable[[ToolCall, str], str],
     save: Callable[[RunState], None],
     policy_of: Callable[[str], OnUnknown],
 ) -> EndRunAction:
@@ -50,6 +50,9 @@ def run(
     REPEAT         run it again: it runs at least once
     NEVER_REPEAT   do not run it, and tell the model that the result is unknown: it runs at
                    most once, and perhaps not at all
+
+    Each tool also gets an idempotency key, which stays the same after a restart. A tool that
+    sends it to a service that remembers keys can safely choose REPEAT.
 
     Only one process may drive a run at a time. Two would both run its tools.
     """
@@ -77,16 +80,18 @@ def run(
                     state = apply(state, ToolCallStarted(call_id=call.id))
                     save(state)
 
-                    state = apply(state, _execute(run_tool, call))
+                    key = idempotency_key(state, call)
+
+                    state = apply(state, _execute(run_tool, call, key))
                     save(state)
             case _:
                 assert_never(action)
 
 
-def _execute(run_tool: Callable[[ToolCall], str], call: ToolCall) -> ToolCallOutput:
+def _execute(run_tool: Callable[[ToolCall, str], str], call: ToolCall, key: str) -> ToolCallOutput:
     """Run one call. A failing tool gives an error output, because it must not end the run."""
     try:
-        output = run_tool(call)
+        output = run_tool(call, key)
         if not isinstance(output, str):
             raise TypeError(f"a tool must return str, not {type(output).__name__}")
     except Exception:  # not BaseException: Ctrl-C must still stop the program

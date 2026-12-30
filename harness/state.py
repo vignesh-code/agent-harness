@@ -110,6 +110,17 @@ def started_already(state: RunState, call: ToolCall) -> bool:
     return False
 
 
+def idempotency_key(state: RunState, call: ToolCall) -> str:
+    """A text that names this call, so that a service can recognize a repeat of it.
+
+    The same call always gets the same key, even after a restart. Different calls get different
+    keys. `call` must be from the last model response, because the turn is counted from `state`.
+    """
+    # JSON, because ids joined with a plain separator can be confused if they contain it.
+    # Do not change this format while runs are paused: a repeated payment would get a new key.
+    return json.dumps([state.run_id, _turns_used(state), call.id])
+
+
 def _last_response(state: RunState) -> ModelResponse | None:
     return next((event for event in reversed(state.events) if isinstance(event, ModelResponse)), None)
 

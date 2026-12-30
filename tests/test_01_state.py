@@ -190,7 +190,7 @@ class World:
             return ModelResponse("", (ToolCall.create("c", "search", {"q": "three"}),))
         return ModelResponse(" ".join(results))
 
-    def run_tool(self, call):
+    def run_tool(self, call, key):
         self.tool_runs.append(call.id)
         return f"result-{call.id}"
 

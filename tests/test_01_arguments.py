@@ -20,7 +20,7 @@ def test_a_tool_that_edits_its_arguments_does_not_change_the_saved_run():
     replies = iter([ModelResponse("", (ToolCall.create("a", "pay", {"invoice": {"when": "2026-12-28"}}),)), ModelResponse("done")])
     disk = []
 
-    def pay(call):
+    def pay(call, key):
         invoice = call.parse_arguments()["invoice"]  # nested, so that a shallow copy is not enough
         invoice["when"] = date.fromisoformat(invoice["when"])
         return "paid"
