@@ -12,7 +12,6 @@ Two rules for the whole file:
 from __future__ import annotations
 
 import json
-import copy
 import dataclasses
 from dataclasses import dataclass
 from typing import Any, assert_never
@@ -26,11 +25,16 @@ from .types import (
     ModelResponse,
     ToolCall,
     ToolCallOutput,
+    ToolCallStarted,
     ToolExecutionAction,
 )
 
 # Change this when the saved format changes, so that old saves are recognized, not misread.
-FORMAT_VERSION = 1
+#
+# 2: added "tool_call_started". In version 1, a call with no output may already have run. In
+#    version 2, a call with no start event has certainly not run. Version 1 saves are refused,
+#    because resuming one under the new meaning could repeat a side effect.
+FORMAT_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +87,20 @@ def next_action(state: RunState) -> Action:
     return ModelRequestAction(_build_messages(state))
 
 
+def started_already(state: RunState, call: ToolCall) -> bool:
+    """Whether an earlier attempt started this call. `call` must have no output yet.
+
+    Only events after the last model response count: a provider may use the same call id again
+    in a later turn, and an old start must not make a new call look interrupted.
+    """
+    for event in reversed(state.events):
+        if isinstance(event, ModelResponse):
+            return False
+        if isinstance(event, ToolCallStarted) and event.call_id == call.id:
+            return True
+    return False
+
+
 def _last_response(state: RunState) -> ModelResponse | None:
     return next((event for event in reversed(state.events) if isinstance(event, ModelResponse)), None)
 
@@ -95,13 +113,20 @@ def _open_calls(state: RunState) -> tuple[ToolCall, ...]:
     """The last response's tool calls that have no output yet, in the order the model made them.
 
     Only outputs after that response count: a provider may use the same call id again in a
-    later turn, and an old output must not hide a new call.
+    later turn, and an old output must not hide a new call. A call that started but has no
+    output is still open.
     """
     finished: set[str] = set()
     for event in reversed(state.events):
-        if isinstance(event, ModelResponse):
-            return tuple(call for call in event.tool_calls if call.id not in finished)
-        finished.add(event.call_id)
+        match event:
+            case ModelResponse(tool_calls=tool_calls):
+                return tuple(call for call in tool_calls if call.id not in finished)
+            case ToolCallOutput(call_id=call_id):
+                finished.add(call_id)
+            case ToolCallStarted():
+                pass
+            case _:
+                assert_never(event)
     return ()
 
 
@@ -120,15 +145,14 @@ def _build_messages(state: RunState) -> list[dict[str, Any]]:
                     "role": "assistant",
                     "content": event.text,
                     "tool_calls": [
-                        # Copied, so that code that edits a message cannot change the state.
-                        {"id": call.id, "name": call.name, "arguments": copy.deepcopy(call.arguments)}
+                        {"id": call.id, "name": call.name, "arguments": call.parse_arguments()}
                         for call in event.tool_calls
                     ],
                 }
             )
             messages.extend(
                 {"role": "tool", "call_id": call.id, "content": outputs[call.id]} for call in event.tool_calls
-            )
+                )
     return messages
 
 
@@ -136,9 +160,15 @@ def _outputs_of_turn(events: tuple[Event, ...], response_index: int) -> dict[str
     """Tool outputs by call id, from the response at `response_index` up to the next response."""
     outputs: dict[str, str] = {}
     for event in events[response_index + 1 :]:
-        if not isinstance(event, ToolCallOutput):
-            break
-        outputs[event.call_id] = event.output
+        match event:
+            case ModelResponse():
+                break
+            case ToolCallOutput(call_id=call_id, output=output):
+                outputs[call_id] = output
+            case ToolCallStarted():
+                pass
+            case _:
+                assert_never(event)
     return outputs
 
 
@@ -148,8 +178,10 @@ def apply(state: RunState, event: Event) -> RunState:
     Raises InvalidTransitionError if the event cannot happen in this state:
 
     - any event, once the run is over
-    - a tool output for a call that is not open: never requested, or already answered
+    - a tool start or output for a call that is not open: never requested, or already answered
     - a model response while tool calls are open, or one that uses a call id twice
+
+    A call may start more than once: a resumed run may repeat a call whose output was lost.
 
     A rejected event means a bug in the runner or bad provider data. It is never recorded,
     because a wrong history would be saved, reloaded and sent to the model from then on.
@@ -165,9 +197,11 @@ def _check_possible(state: RunState, event: Event) -> None:
 
     open_ids = [call.id for call in _open_calls(state)]
     match event:
-        case ToolCallOutput(call_id=call_id):
+        case ToolCallOutput(call_id=call_id) | ToolCallStarted(call_id=call_id):
             if call_id not in open_ids:
-                raise InvalidTransitionError(f"output for call {call_id!r}, which is not open; open calls: {open_ids}")
+                raise InvalidTransitionError(
+                    f"{type(event).__name__} for call {call_id!r}, which is not open; open calls: {open_ids}"
+                )
         case ModelResponse(tool_calls=tool_calls):
             if open_ids:
                 raise InvalidTransitionError(f"model response while tool calls are open: {open_ids}")
@@ -210,9 +244,14 @@ def from_json(text: str) -> RunState:
 def _event_to_dict(event: Event) -> dict[str, Any]:
     match event:
         case ModelResponse():
-            return {"type": "model_response", **dataclasses.asdict(event)}
+            calls = [
+                {"id": call.id, "name": call.name, "arguments": call.parse_arguments()} for call in event.tool_calls
+            ]
+            return {"type": "model_response", "text": event.text, "tool_calls": calls}
         case ToolCallOutput():
             return {"type": "tool_call_output", **dataclasses.asdict(event)}
+        case ToolCallStarted():
+            return {"type": "tool_call_started", **dataclasses.asdict(event)}
         case _:
             assert_never(event)
 
@@ -221,10 +260,13 @@ def _event_from_dict(data: dict[str, Any]) -> Event:
     match data["type"]:
         case "model_response":
             calls = tuple(
-                ToolCall(id=call["id"], name=call["name"], arguments=call["arguments"]) for call in data["tool_calls"]
+                ToolCall.create(id=call["id"], name=call["name"], arguments=call["arguments"])
+                for call in data["tool_calls"]
             )
             return ModelResponse(text=data["text"], tool_calls=calls)
         case "tool_call_output":
             return ToolCallOutput(call_id=data["call_id"], output=data["output"])
+        case "tool_call_started":
+            return ToolCallStarted(call_id=data["call_id"])
         case unknown:
             raise ValueError(f"unknown event type {unknown!r}")

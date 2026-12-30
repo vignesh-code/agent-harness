@@ -8,10 +8,10 @@ import pytest
 
 from harness.runner import run
 from harness.state import apply, from_json, new_run, next_action, to_json
-from harness.types import ModelRequestAction, EndRunAction, InvalidTransitionError, ModelResponse, ToolExecutionAction, ToolCall, ToolCallOutput
+from harness.types import ModelRequestAction, EndRunAction, InvalidTransitionError, ModelResponse, ToolExecutionAction, ToolCall, ToolCallOutput, ToolCallStarted
 
-A = ToolCall("a", "search", {"q": "カメラ"})
-B = ToolCall("b", "search", {"q": "レンズ"})
+A = ToolCall.create("a", "search", {"q": "カメラ"})
+B = ToolCall.create("b", "search", {"q": "レンズ"})
 
 
 # --- Decisions ---
@@ -65,6 +65,27 @@ def test_an_answer_on_the_last_turn_counts():
     assert next_action(state) == EndRunAction("completed", "hello")
 
 
+# --- Tool starts ---
+
+
+def test_a_started_call_stays_open_until_it_has_an_output():
+    state = apply(new_run("hi"), ModelResponse("", (A, B)))
+    state = apply(state, ToolCallStarted("a"))
+    assert next_action(state) == ToolExecutionAction((A, B))
+    state = apply(state, ToolCallStarted("a"))  # repeated after a restart
+    state = apply(state, ToolCallOutput("a", "1"))
+    assert next_action(state) == ToolExecutionAction((B,))
+
+
+def test_a_reused_call_id_keeps_the_output_of_its_own_turn():
+    state = new_run("hi")
+    for output in ["first", "second"]:
+        for event in [ModelResponse("", (A,)), ToolCallStarted("a"), ToolCallOutput("a", output)]:
+            state = apply(state, event)
+    messages = next_action(state).messages
+    assert [m["content"] for m in messages if m["role"] == "tool"] == ["first", "second"]
+
+
 # --- Impossible events ---
 
 
@@ -78,8 +99,11 @@ def test_an_answer_on_the_last_turn_counts():
         ([ModelResponse("done")], ModelResponse("done again")),
         ([ModelResponse("done")], ToolCallOutput("a", "late")),
         ([], ModelResponse("", (A, A))),
+        ([], ToolCallStarted("a")),
+        ([ModelResponse("", (A, B)), ToolCallOutput("a", "1")], ToolCallStarted("a")),
+        ([ModelResponse("", (A,)), ToolCallStarted("a")], ModelResponse("too early")),
     ],
-    ids=["tool_never_asked", "unknown_id", "duplicate", "model_while_tools_open", "after_end", "tool_after_end", "same_id_twice"],
+    ids=["tool_never_asked", "unknown_id", "duplicate", "model_while_tools_open", "after_end", "tool_after_end", "same_id_twice", "start_never_asked", "start_after_output", "model_while_tool_started"],
 )
 def test_impossible_events_are_rejected(before, event):
     state = new_run("hi")
@@ -102,12 +126,26 @@ def test_apply_does_not_change_the_old_state():
 
 def test_every_state_survives_json():
     state = new_run("hi", max_turns=3)
-    events = [ModelResponse("", (A, B)), ToolCallOutput("b", "2"), ToolCallOutput("a", "1"), ModelResponse("done")]
+    events = [
+        ModelResponse("", (A, B)),
+        ToolCallStarted("b"),
+        ToolCallOutput("b", "2"),
+        ToolCallStarted("a"),
+        ToolCallOutput("a", "1"),
+        ModelResponse("done"),
+    ]
     for event in [None, *events]:
         if event is not None:
             state = apply(state, event)
         json.loads(to_json(state))  # real JSON, not a pickle or a repr
+        assert from_json(to_json(state)) == state
         assert next_action(from_json(to_json(state))) == next_action(state)
+
+
+def test_a_save_from_before_tool_starts_were_recorded_is_refused():
+    old = json.loads(to_json(new_run("hi"))) | {"version": 1}
+    with pytest.raises(ValueError, match="version 1"):
+        from_json(json.dumps(old))
 
 
 # --- Crash and resume ---
@@ -134,7 +172,7 @@ class World:
         if len(results) == 0:
             return ModelResponse("", (A, B))
         if len(results) == 2:
-            return ModelResponse("", (ToolCall("c", "search", {"q": "three"}),))
+            return ModelResponse("", (ToolCall.create("c", "search", {"q": "three"}),))
         return ModelResponse(" ".join(results))
 
     def run_tool(self, call):
@@ -157,10 +195,10 @@ EXPECTED = EndRunAction("completed", "result-a result-b result-c")
 def test_an_uninterrupted_run():
     world = World()
     assert world.go(new_run("hi")) == EXPECTED
-    assert world.saves == 6  # 3 model replies + 3 tool results
+    assert world.saves == 9  # 3 model replies + 3 tool starts + 3 tool outputs
 
 
-@pytest.mark.parametrize("crash_at", range(1, 7))
+@pytest.mark.parametrize("crash_at", range(1, 10))
 def test_a_crash_after_any_save_loses_and_repeats_nothing(crash_at):
     world = World(crash_at)
     with pytest.raises(Crash):

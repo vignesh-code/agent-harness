@@ -8,8 +8,8 @@ from harness.runner import run
 from harness.state import new_run, next_action
 from harness.types import EndRunAction, ModelResponse, ToolCall, ToolExecutionAction
 
-A = ToolCall("a", "search", {})
-B = ToolCall("b", "search", {})
+A = ToolCall.create("a", "search", {})
+B = ToolCall.create("b", "search", {})
 
 
 def scripted(*responses):
