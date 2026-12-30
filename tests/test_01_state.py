@@ -28,23 +28,23 @@ B = ToolCall.create("b", "search", {"q": "レンズ"})
 
 
 def test_a_new_run_calls_the_model():
-    assert next_action(new_run("hi")) == ModelRequestAction([{"role": "user", "content": "hi"}])
+    assert next_action(new_run("hi", run_id="run-1")) == ModelRequestAction([{"role": "user", "content": "hi"}])
 
 
 def test_a_reply_without_tool_calls_finishes_the_run():
-    state = apply(new_run("hi"), ModelResponse("hello"))
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("hello"))
     assert next_action(state) == EndRunAction("completed", "hello")
 
 
 def test_only_calls_without_a_result_are_run():
-    state = apply(new_run("hi"), ModelResponse("", (A, B)))
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("", (A, B)))
     assert next_action(state) == ToolExecutionAction((A, B))
     state = apply(state, ToolCallOutput("a", "1"))
     assert next_action(state) == ToolExecutionAction((B,))
 
 
 def test_results_go_to_the_model_in_call_order_not_in_finishing_order():
-    state = apply(new_run("hi"), ModelResponse("looking", (A, B)))
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("looking", (A, B)))
     state = apply(state, ToolCallOutput("b", "2"))
     state = apply(state, ToolCallOutput("a", "1"))
     assert next_action(state) == ModelRequestAction(
@@ -65,13 +65,13 @@ def test_results_go_to_the_model_in_call_order_not_in_finishing_order():
 
 
 def test_the_turn_limit_stops_the_next_model_call():
-    state = apply(new_run("hi", max_turns=1), ModelResponse("", (A,)))
+    state = apply(new_run("hi", run_id="run-1", max_turns=1), ModelResponse("", (A,)))
     assert next_action(state) == ToolExecutionAction((A,))
     assert next_action(apply(state, ToolCallOutput("a", "1"))) == EndRunAction("turn_limit", None)
 
 
 def test_an_answer_on_the_last_turn_counts():
-    state = apply(new_run("hi", max_turns=1), ModelResponse("hello"))
+    state = apply(new_run("hi", run_id="run-1", max_turns=1), ModelResponse("hello"))
     assert next_action(state) == EndRunAction("completed", "hello")
 
 
@@ -79,7 +79,7 @@ def test_an_answer_on_the_last_turn_counts():
 
 
 def test_a_started_call_stays_open_until_it_has_an_output():
-    state = apply(new_run("hi"), ModelResponse("", (A, B)))
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("", (A, B)))
     state = apply(state, ToolCallStarted("a"))
     assert next_action(state) == ToolExecutionAction((A, B))
     state = apply(state, ToolCallStarted("a"))  # repeated after a restart
@@ -88,7 +88,7 @@ def test_a_started_call_stays_open_until_it_has_an_output():
 
 
 def test_a_reused_call_id_keeps_the_output_of_its_own_turn():
-    state = new_run("hi")
+    state = new_run("hi", run_id="run-1")
     for output in ["first", "second"]:
         for event in [ModelResponse("", (A,)), ToolCallStarted("a"), ToolCallOutput("a", output)]:
             state = apply(state, event)
@@ -116,7 +116,7 @@ def test_a_reused_call_id_keeps_the_output_of_its_own_turn():
     ids=["tool_never_asked", "unknown_id", "duplicate", "model_while_tools_open", "after_end", "tool_after_end", "same_id_twice", "start_never_asked", "start_after_output", "model_while_tool_started"],
 )
 def test_impossible_events_are_rejected(before, event):
-    state = new_run("hi")
+    state = new_run("hi", run_id="run-1")
     for earlier in before:
         state = apply(state, earlier)
     with pytest.raises(InvalidTransitionError):
@@ -127,7 +127,7 @@ def test_impossible_events_are_rejected(before, event):
 
 
 def test_apply_does_not_change_the_old_state():
-    old = apply(new_run("hi"), ModelResponse("", (A, B)))
+    old = apply(new_run("hi", run_id="run-1"), ModelResponse("", (A, B)))
     saved = to_json(old)
     apply(old, ToolCallOutput("a", "1"))
     assert to_json(old) == saved
@@ -135,7 +135,7 @@ def test_apply_does_not_change_the_old_state():
 
 
 def test_every_state_survives_json():
-    state = new_run("hi", max_turns=3)
+    state = new_run("hi", run_id="run-1", max_turns=3)
     events = [
         ModelResponse("", (A, B)),
         ToolCallStarted("b"),
@@ -153,9 +153,14 @@ def test_every_state_survives_json():
 
 
 def test_a_save_from_before_tool_starts_were_recorded_is_refused():
-    old = json.loads(to_json(new_run("hi"))) | {"version": 1}
+    old = json.loads(to_json(new_run("hi", run_id="run-1"))) | {"version": 1}
     with pytest.raises(ValueError, match="version 1"):
         from_json(json.dumps(old))
+
+
+def test_an_empty_run_id_is_refused():
+    with pytest.raises(ValueError, match="run_id"):
+        new_run("hi", run_id="")
 
 
 # --- Crash and resume ---
@@ -205,7 +210,7 @@ EXPECTED = EndRunAction("completed", "result-a result-b result-c")
 
 def test_an_uninterrupted_run():
     world = World()
-    assert world.go(new_run("hi")) == EXPECTED
+    assert world.go(new_run("hi", run_id="run-1")) == EXPECTED
     assert world.saves == 9  # 3 model replies + 3 tool starts + 3 tool outputs
 
 
@@ -213,7 +218,7 @@ def test_an_uninterrupted_run():
 def test_a_crash_after_any_save_loses_and_repeats_nothing(crash_at):
     world = World(crash_at)
     with pytest.raises(Crash):
-        world.go(new_run("hi"))
+        world.go(new_run("hi", run_id="run-1"))
     # A new process: all it has is what was on the disk.
     assert world.go(from_json(world.disk)) == EXPECTED
     assert world.model_calls == 3
@@ -223,6 +228,6 @@ def test_a_crash_after_any_save_loses_and_repeats_nothing(crash_at):
 def test_a_restart_does_not_reset_the_turn_limit():
     world = World(crash_at=1)
     with pytest.raises(Crash):
-        world.go(new_run("hi", max_turns=2))
+        world.go(new_run("hi", run_id="run-1", max_turns=2))
     assert world.go(from_json(world.disk)) == EndRunAction("turn_limit", None)
     assert world.model_calls == 2

@@ -38,7 +38,7 @@ def test_never_repeat_records_an_output_instead():
 
 def test_a_start_in_an_earlier_turn_does_not_count():
     # A provider may use the same call id again in a later turn.
-    state = new_run("hi")
+    state = new_run("hi", run_id="run-1")
     for event in (
         ModelResponse("", (CALL,)),
         ToolCallStarted(CALL.id),
@@ -79,7 +79,7 @@ class World:
         self._tool = tool
         self._policy = policy
         self._crash_at = crash_at
-        self._disk = to_json(new_run("hi"))
+        self._disk = to_json(new_run("hi", run_id="run-1"))
 
     def start_process(self):
         """Load the disk and run until the end, or until the crash."""
@@ -153,7 +153,7 @@ def test_two_emails_in_one_reply_are_both_sent():
         return TOOL_OUTPUT
 
     run(
-        new_run("hi"),
+        new_run("hi", run_id="run-1"),
         call_model=call_model,
         run_tool=run_tool,
         save=lambda state: None,  # nothing crashes, so nobody reads the disk

@@ -34,7 +34,10 @@ from .types import (
 # 2: added "tool_call_started". In version 1, a call with no output may already have run. In
 #    version 2, a call with no start event has certainly not run. Version 1 saves are refused,
 #    because resuming one under the new meaning could repeat a side effect.
-FORMAT_VERSION = 2
+# 3: added "run_id", which idempotency keys are made from. It must stay the same after a restart,
+#    so it is saved. Version 2 saves have no run id and are refused: inventing one on each load
+#    would change the key, and a payment could be made twice.
+FORMAT_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,19 +48,25 @@ class RunState:
     message history are worked out from it, so a saved state cannot contradict itself.
     """
 
+    run_id: str
     user_message: str
     max_turns: int
     events: tuple[Event, ...] = ()  # oldest first; `apply` adds to it, nothing is ever removed
 
     def __post_init__(self) -> None:
         # Here and not in `new_run`, so that a state loaded from disk is checked too.
+
+        # Keys are made from it, so two runs without an id would share keys.
+        if self.run_id is None or not self.run_id.strip():
+            raise ValueError("run_id should not be empty")
+
         if self.max_turns < 1:
             raise ValueError(f"max_turns must be at least 1, not {self.max_turns}")
 
 
-def new_run(user_message: str, *, max_turns: int = 10) -> RunState:
+def new_run(user_message: str, *, run_id: str, max_turns: int = 10) -> RunState:
     """The state of a run that has not called the model yet. One turn is one model reply."""
-    return RunState(user_message=user_message, max_turns=max_turns)
+    return RunState(user_message=user_message, run_id=run_id, max_turns=max_turns)
 
 
 def next_action(state: RunState) -> Action:
@@ -218,6 +227,7 @@ def to_json(state: RunState) -> str:
         {
             "version": FORMAT_VERSION,
             "user_message": state.user_message,
+            "run_id": state.run_id,
             "max_turns": state.max_turns,
             "events": [_event_to_dict(event) for event in state.events],
         },
@@ -235,7 +245,7 @@ def from_json(text: str) -> RunState:
     if data["version"] != FORMAT_VERSION:
         raise ValueError(f"cannot read state format version {data['version']!r}, only {FORMAT_VERSION}")
 
-    state = new_run(data["user_message"], max_turns=data["max_turns"])
+    state = new_run(data["user_message"], run_id=data["run_id"], max_turns=data["max_turns"])
     for event in data["events"]:
         state = apply(state, _event_from_dict(event))
     return state

@@ -32,7 +32,7 @@ def broken(call):
 def test_a_failing_tool_is_reported_to_the_model_and_the_next_one_still_runs(bad_tool):
     call_model, sent = scripted(ModelResponse("", (A, B)), ModelResponse("done"))
     result = run(
-        new_run("hi"),
+        new_run("hi", run_id="run-1"),
         call_model=call_model,
         run_tool=lambda call: bad_tool(call) if call.id == "a" else "ok",
         save=lambda state: None,
@@ -54,7 +54,7 @@ def test_a_model_failure_reaches_the_caller_and_the_saved_state_can_resume():
 
     with pytest.raises(ConnectionError):
         run(
-            new_run("hi"),
+            new_run("hi", run_id="run-1"),
             call_model=fails_the_second_time,
             run_tool=lambda call: "ok",
             save=saved.append,
@@ -80,7 +80,7 @@ def test_ctrl_c_in_a_tool_stops_the_run_and_records_no_output():
 
     with pytest.raises(KeyboardInterrupt):
         run(
-            new_run("hi"),
+            new_run("hi", run_id="run-1"),
             call_model=call_model,
             run_tool=interrupted,
             save=saved.append,

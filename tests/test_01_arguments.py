@@ -26,7 +26,7 @@ def test_a_tool_that_edits_its_arguments_does_not_change_the_saved_run():
         return "paid"
 
     result = run(
-        new_run("hi"),
+        new_run("hi", run_id="run-1"),
         call_model=lambda messages: next(replies),
         run_tool=pay,
         save=lambda state: disk.append(to_json(state)),
@@ -39,7 +39,7 @@ def test_a_tool_that_edits_its_arguments_does_not_change_the_saved_run():
 
 def test_editing_the_original_dict_later_does_not_change_the_state():
     arguments = {"amount": 100}
-    state = apply(new_run("hi"), ModelResponse("", (ToolCall.create("a", "pay", arguments),)))
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("", (ToolCall.create("a", "pay", arguments),)))
     arguments["amount"] = 0
     assert next_action(state).calls[0].parse_arguments() == {"amount": 100}
 
@@ -58,5 +58,5 @@ def test_arguments_that_cannot_be_saved_are_rejected_at_creation(value):
 
 def test_a_loaded_state_equals_the_saved_one():
     call = ToolCall.create("a", "search", {"q": "カメラ", "range": (1, 2), 3: "int key"})
-    state = apply(new_run("hi"), ModelResponse("", (call,)))
+    state = apply(new_run("hi", run_id="run-1"), ModelResponse("", (call,)))
     assert from_json(to_json(state)) == state
