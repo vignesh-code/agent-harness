@@ -220,7 +220,7 @@ def test_a_payment_that_crashed_is_repeated_with_the_same_key():
     world.start_process()
 
     first, second = world.keys  # fails unless the tool ran exactly twice
-    assert first == second
+    assert first == second == '["run-1", 1, "a"]'
 
 
 # --- The key: `idempotency_key` ---
