@@ -220,3 +220,37 @@ def test_a_time_limit_of_zero_or_less_is_refused(max_seconds):
     world = World(None, max_seconds=max_seconds)
     with pytest.raises(ValueError, match="max_seconds"):
         world.start_process()
+
+
+# --- When the run ends with an error ---
+
+
+def test_no_tool_keeps_working_after_the_run_ended_with_an_error():
+    finished = []
+
+    async def call_model(messages):
+        return ModelResponse("", (ToolCall.create("a", "send_email", {}), ToolCall.create("b", "send_email", {})))
+
+    async def b_is_slower(call, key):
+        await asyncio.sleep(0.01 if call.id == "a" else 0.05)
+        finished.append(call.id)
+        return "sent"
+
+    def disk_is_full(state):
+        if isinstance(state.events[-1], ToolCallOutput):
+            raise OSError("disk full")
+
+    async def process():
+        with pytest.raises(OSError, match="disk full"):
+            await run(
+                new_run("hi", run_id="run-1"),
+                call_model=call_model,
+                run_tool=b_is_slower,
+                save=disk_is_full,
+                policy_of=lambda tool_name: OnUnknown.REPEAT,
+            )
+        await asyncio.sleep(0.1)  # time for "b" to finish, if nobody stopped it
+
+    asyncio.run(process())
+
+    assert finished == ["a"]

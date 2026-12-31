@@ -109,7 +109,15 @@ async def run(
 
                             save(state)
 
-                    await asyncio.gather(*(run_one(call) for call in action.calls))
+                    tasks = [asyncio.create_task(run_one(call)) for call in action.calls]
+                    try:
+                        await asyncio.gather(*tasks)
+                    finally:
+                        for task in tasks:
+                            task.cancel()
+
+                        # `cancel` only asks. Wait until every tool has really stopped.
+                        await asyncio.gather(*tasks, return_exceptions=True)
 
                 case _:
                     assert_never(action)
