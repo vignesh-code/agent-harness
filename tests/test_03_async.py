@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -182,4 +183,40 @@ def test_a_limit_below_one_is_refused():
     # With a limit of 0 no tool could ever start, and the run would wait forever.
     world = World(None, max_parallel_tools=0)
     with pytest.raises(ValueError, match="max_parallel_tools"):
+        world.start_process()
+
+
+# --- The time limit for the whole run: `max_seconds` ---
+
+
+def test_a_slow_tool_cannot_run_longer_than_the_run_may():
+    async def b_is_slow(call_id):
+        if call_id == "b":
+            await asyncio.sleep(0.5)
+
+    world = World(b_is_slow, max_seconds=0.05)
+    started_at = time.monotonic()
+    with pytest.raises(TimeoutError):
+        world.start_process()
+
+    assert time.monotonic() - started_at < 0.3  # it did not wait for "b"
+    assert world.saved_outputs() == {"a", "c"}  # finished work is kept, and "b" has no output
+
+
+def test_the_time_limit_counts_all_steps_together():
+    # Each tool is fast enough alone. One after another, they need 0.09 seconds.
+    async def slow(call_id):
+        await asyncio.sleep(0.03)
+
+    world = World(slow, max_parallel_tools=1, max_seconds=0.05)
+    with pytest.raises(TimeoutError):
+        world.start_process()
+
+    assert world.saved_outputs() == {"a"}
+
+
+@pytest.mark.parametrize("max_seconds", [0, -1])
+def test_a_time_limit_of_zero_or_less_is_refused(max_seconds):
+    world = World(None, max_seconds=max_seconds)
+    with pytest.raises(ValueError, match="max_seconds"):
         world.start_process()
