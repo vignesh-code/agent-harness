@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Awaitable
 from typing import Any, assert_never
 
 from .recovery import recover
@@ -25,18 +26,22 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 
-def run(
+async def run(
     state: RunState,
     *,
-    call_model: Callable[[list[dict[str, Any]]], ModelResponse],
-    run_tool: Callable[[ToolCall, str], str],
+    call_model: Callable[[list[dict[str, Any]]], Awaitable[ModelResponse]],
+    run_tool: Callable[[ToolCall, str], Awaitable[str]],
     save: Callable[[RunState], None],
     policy_of: Callable[[str], OnUnknown],
+    max_parallel_tools: int = 5,
 ) -> EndRunAction:
     """Drive `state` until the run finishes, saving once after every event.
 
     `state` can be a new run or one loaded after a crash: there is no difference here.
     `policy_of` takes a tool name and says what to do if that tool may already have run.
+
+    Tools from one reply run at the same time, but never more than `max_parallel_tools` of them.
+    The limit is for this run only. Each output is saved as soon as its tool finishes.
 
     What goes wrong               What happens
     ----------------------------  -----------------------------------------------------
@@ -56,6 +61,10 @@ def run(
 
     Only one process may drive a run at a time. Two would both run its tools.
     """
+
+    if max_parallel_tools < 1:
+        raise ValueError(f"max_parallel_tools {max_parallel_tools} must be a positive integer")
+
     while True:
         action = next_action(state)
         match action:
@@ -63,35 +72,47 @@ def run(
                 logger.info("run ended: %s", action.reason)
                 return action
             case ModelRequestAction():
-                state = apply(state, call_model(action.messages))
+                # One line is safe here: no tools run while the model answers, so `state` cannot change.
+                state = apply(state, await call_model(action.messages))
                 save(state)
             case ToolExecutionAction():
-                for call in action.calls:
-                    # Check before saving "started" below, or every call would look interrupted.
-                    if started_already(state, call):
-                        policy = policy_of(call.name)
-                        logger.warning("tool %s was interrupted (call %s): %s", call.name, call.id, policy.name)
-                        decision = recover(policy, call)
-                        if isinstance(decision, ToolCallOutput):
-                            state = apply(state, decision)
-                            save(state)
-                            continue
+                free_slots = asyncio.Semaphore(max_parallel_tools)
 
-                    state = apply(state, ToolCallStarted(call_id=call.id))
-                    save(state)
+                async def run_one(call: ToolCall) -> None:
+                    nonlocal state
+                    async with free_slots:
+                        # Check before saving "started" below, or every call would look interrupted.
+                        if started_already(state, call):
+                            policy = policy_of(call.name)
+                            logger.warning("tool %s was interrupted (call %s): %s", call.name, call.id, policy.name)
+                            decision = recover(policy, call)
+                            if isinstance(decision, ToolCallOutput):
+                                state = apply(state, decision)
+                                save(state)
+                                return
 
-                    key = idempotency_key(state, call)
+                        state = apply(state, ToolCallStarted(call_id=call.id))
+                        save(state)
 
-                    state = apply(state, _execute(run_tool, call, key))
-                    save(state)
+                        key = idempotency_key(state, call)
+
+                        # Keep these as two lines. In one line, Python reads `state` before the wait,
+                        # so outputs that other tools save during the wait would be lost.
+                        output = await _execute(run_tool, call, key)
+                        state = apply(state, output)
+
+                        save(state)
+
+                await asyncio.gather(*(run_one(call) for call in action.calls))
+
             case _:
                 assert_never(action)
 
 
-def _execute(run_tool: Callable[[ToolCall, str], str], call: ToolCall, key: str) -> ToolCallOutput:
+async def _execute(run_tool: Callable[[ToolCall, str], Awaitable[str]], call: ToolCall, key: str) -> ToolCallOutput:
     """Run one call. A failing tool gives an error output, because it must not end the run."""
     try:
-        output = run_tool(call, key)
+        output = await run_tool(call, key)
         if not isinstance(output, str):
             raise TypeError(f"a tool must return str, not {type(output).__name__}")
     except Exception:  # not BaseException: Ctrl-C must still stop the program

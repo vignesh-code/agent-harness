@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -180,7 +181,7 @@ class World:
         self.model_calls = 0
         self.tool_runs: list[str] = []
 
-    def call_model(self, messages):
+    async def call_model(self, messages):
         self.model_calls += 1
         # Like a real model: stateless. It knows only what it is sent.
         results = [m["content"] for m in messages if m["role"] == "tool"]
@@ -190,7 +191,7 @@ class World:
             return ModelResponse("", (ToolCall.create("c", "search", {"q": "three"}),))
         return ModelResponse(" ".join(results))
 
-    def run_tool(self, call, key):
+    async def run_tool(self, call, key):
         self.tool_runs.append(call.id)
         return f"result-{call.id}"
 
@@ -201,8 +202,14 @@ class World:
             raise Crash
 
     def go(self, state):
-        return run(state, call_model=self.call_model, run_tool=self.run_tool, save=self.save,
-                   policy_of=lambda tool_name: OnUnknown.REPEAT)
+        process = run(
+            state,
+            call_model=self.call_model,
+            run_tool=self.run_tool,
+            save=self.save,
+            policy_of=lambda tool_name: OnUnknown.REPEAT,
+        )
+        return asyncio.run(process)
 
 
 EXPECTED = EndRunAction("completed", "result-a result-b result-c")
@@ -222,7 +229,7 @@ def test_a_crash_after_any_save_loses_and_repeats_nothing(crash_at):
     # A new process: all it has is what was on the disk.
     assert world.go(from_json(world.disk)) == EXPECTED
     assert world.model_calls == 3
-    assert world.tool_runs == ["a", "b", "c"]
+    assert sorted(world.tool_runs) == ["a", "b", "c"]  # in any order, because tools run at the same time
 
 
 def test_a_restart_does_not_reset_the_turn_limit():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from enum import Enum, auto
 
 import pytest
@@ -85,26 +86,27 @@ class World:
 
     def start_process(self):
         """Load the disk and run until the end, or until the crash."""
-        run(
+        process = run(
             from_json(self._disk),
             call_model=self._call_model,
             run_tool=self._run_tool,
             save=self._save,
             policy_of=lambda tool_name: self._policy,
         )
+        asyncio.run(process)
 
     def start_process_and_crash(self):
         with pytest.raises(Crash):
             self.start_process()
 
-    def _call_model(self, messages):
+    async def _call_model(self, messages):
         outputs = [message["content"] for message in messages if message["role"] == "tool"]
         if not outputs:
             return ModelResponse("", (ToolCall.create("a", self._tool, {}),))
         self.told = outputs[0]
         return ModelResponse("done")
 
-    def _run_tool(self, call, key):
+    async def _run_tool(self, call, key):
         self.tool_runs += 1
         self.keys.append(key)
         self._crash_if_at(CrashPoint.WHILE_RUNNING)
@@ -139,7 +141,7 @@ def test_two_emails_in_one_reply_are_both_sent():
     # Email "a" has started. That must not make email "b" look started too.
     sent = []
 
-    def call_model(messages):
+    async def call_model(messages):
         outputs = [message["content"] for message in messages if message["role"] == "tool"]
         if not outputs:
             return ModelResponse(
@@ -151,17 +153,18 @@ def test_two_emails_in_one_reply_are_both_sent():
             )
         return ModelResponse("done")
 
-    def run_tool(call, key):
+    async def run_tool(call, key):
         sent.append(call.id)
         return TOOL_OUTPUT
 
-    run(
+    process = run(
         new_run("hi", run_id="run-1"),
         call_model=call_model,
         run_tool=run_tool,
         save=lambda state: None,  # nothing crashes, so nobody reads the disk
         policy_of=lambda tool_name: OnUnknown.NEVER_REPEAT,
     )
+    asyncio.run(process)
 
     assert sorted(sent) == ["a", "b"]
 

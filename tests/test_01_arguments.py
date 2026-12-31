@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date
 
@@ -20,19 +21,22 @@ def test_a_tool_that_edits_its_arguments_does_not_change_the_saved_run():
     replies = iter([ModelResponse("", (ToolCall.create("a", "pay", {"invoice": {"when": "2026-12-28"}}),)), ModelResponse("done")])
     disk = []
 
-    def pay(call, key):
+    async def call_model(messages):
+        return next(replies)
+
+    async def pay(call, key):
         invoice = call.parse_arguments()["invoice"]  # nested, so that a shallow copy is not enough
         invoice["when"] = date.fromisoformat(invoice["when"])
         return "paid"
 
-    result = run(
+    process = run(
         new_run("hi", run_id="run-1"),
-        call_model=lambda messages: next(replies),
+        call_model=call_model,
         run_tool=pay,
         save=lambda state: disk.append(to_json(state)),
         policy_of=lambda tool_name: OnUnknown.NEVER_REPEAT,
     )
-    assert result == EndRunAction("completed", "done")
+    assert asyncio.run(process) == EndRunAction("completed", "done")
     assert saved_arguments(disk[-1]) == {"invoice": {"when": "2026-12-28"}}
     assert json.loads(disk[-1])["events"][2]["output"] == "paid"  # `run` hides a crash in the tool
 
